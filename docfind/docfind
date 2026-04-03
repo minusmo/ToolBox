@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# docfind: rga + fzf 기반 문서 검색 (최근 수정순)
+# usage:
+#   docfind [ROOT_DIR] [INITIAL_QUERY]
+
+set -euo pipefail
+
+ROOT="${1:-.}"
+QUERY="${2:-}"
+
+# 미리 의존성 체크 (필요 최소한만)
+if ! command -v rga >/dev/null 2>&1; then
+  echo "docfind: 'rga' (ripgrep-all)이 필요합니다. brew install rga" >&2
+  exit 1
+fi
+
+if ! command -v fzf >/dev/null 2>&1; then
+  echo "docfind: 'fzf'가 필요합니다. brew install fzf" >&2
+  exit 1
+fi
+
+# bat은 optional
+if command -v bat >/dev/null 2>&1; then
+  PREVIEW_BAT='bat --style=numbers --color=always --line-range=1:200 {}'
+else
+  PREVIEW_BAT='sed -n "1,200p" {}'
+fi
+
+build_candidates() {
+  local root="$1"
+
+  # 대상 확장자 파일을 찾고, mtime 기준 내림차순 정렬
+  # macOS: stat -f '%m<TAB>%N'
+  find "$root" -type f \( \
+      -iname '*.txt'  -o -iname '*.md'   -o -iname '*.pdf'  -o \
+      -iname '*.docx' -o -iname '*.pptx' -o -iname '*.xlsx' -o \
+      -iname '*.csv' \
+    \) -print0 \
+  | xargs -0 stat -f '%m\t%N' 2>/dev/null \
+  | sort -rn \
+  | cut -f2-
+}
+
+export -f build_candidates
+
+reload_cmd=$(cat <<'EOF'
+if [ -z "{q}" ]; then
+  build_candidates "'"$ROOT"'"
+else
+  build_candidates "'"$ROOT"'" \
+  | while IFS= read -r f; do
+      rga --quiet \
+        --glob "*.txt"  --glob "*.md"   --glob "*.pdf"  \
+        --glob "*.docx" --glob "*.pptx" --glob "*.xlsx" --glob "*.csv" \
+        "{q}" "$f" 2>/dev/null && printf '%s\n' "$f"
+    done
+fi
+EOF
+)
+
+fzf --ansi --no-sort \
+  --prompt="docfind> " \
+  --phony -q "$QUERY" \
+  --preview "
+    rga --pretty --context 5 \
+      --glob '*.txt'  --glob '*.md'   --glob '*.pdf'  \
+      --glob '*.docx' --glob '*.pptx' --glob '*.xlsx' --glob '*.csv' \
+      {q} {} 2>/dev/null | head -n 200 || \
+    $PREVIEW_BAT 2>/dev/null || \
+    file {}
+  " \
+  --bind "start:reload:bash -lc '$reload_cmd'" \
+  --bind "change:reload:bash -lc '$reload_cmd' || true" \
+  --bind 'enter:execute(open {} >/dev/null 2>&1)'
